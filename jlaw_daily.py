@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """J Law daily paper-trade manager.
 
-Reads the tracker snapshot (ArtifactData list ... out_dir) and daily bars saved by
+Reads the tracker snapshot (<snap>/trades.txt + settings.txt = verbatim db_list/db_query text,
+or the older ArtifactData out_dir files) and daily bars saved by
 mcp-tv-get-ohlcv (tool-result files), applies the J Law trade-management rules bar by
 bar since each row's lastDate, and writes:
   <out>/daily_writes.json   -> list of ArtifactData batch entries (with if_version)
+  <out>/daily_ops.json      -> the same writes as db_write ops (with ifVersion), max 50 per call
   <out>/daily_summary.md    -> plain-English summary for the user
 Usage: python3 jlaw_daily.py symbols --snap DIR          (prints symbols to fetch)
        python3 jlaw_daily.py run --snap DIR [--out DIR]
@@ -54,7 +56,40 @@ def load_snap(snap):
         d = json.load(open(f))
         k = os.path.splitext(os.path.basename(f))[0]
         settings[k] = dict(version=d.get("version") or vers.get(k), data=d.get("data", d))
+    # newer tools: <snap>/trades.txt and <snap>/settings.txt hold the verbatim text of db_list,
+    # one JSON object per line {"data":..., "id":..., "version":...}; other lines are ignored
+    for name, dest in (("trades", "rows"), ("settings", "settings")):
+        p = os.path.join(snap, name + ".txt")
+        if not os.path.exists(p):
+            continue
+        text = open(p, encoding="utf-8").read()
+        docs = db_lines(text)
+        want = sum(int(m) for m in __import__("re").findall(r'"count"\s*:\s*(\d+)\s*,\s*"nextCursor"', text))
+        if want and want != len(docs):
+            sys.exit(f"{name}.txt: the tool reported {want} documents but {len(docs)} were read — redo the snapshot")
+        for d in docs:
+            if dest == "rows":
+                rows[d["id"]] = dict(id=d["id"], version=d.get("version"), data=d["data"])
+            else:
+                settings[d["id"]] = dict(version=d.get("version"), data=d["data"])
     return rows, settings
+
+
+def db_lines(text):
+    """Documents from db_list text: each line that parses as a JSON object with id and data."""
+    out, dec, i = [], json.JSONDecoder(), 0
+    while True:
+        i = text.find("{", i)
+        if i < 0:
+            return out
+        try:
+            d, end = dec.raw_decode(text, i)
+        except ValueError:
+            i += 1
+            continue
+        if isinstance(d, dict) and "id" in d and isinstance(d.get("data"), dict):
+            out.append(d)
+        i = end
 
 
 def num(x):
@@ -291,6 +326,14 @@ def run(a):
         writes.append(bwrite)
     os.makedirs(a.out, exist_ok=True)
     json.dump(writes, open(os.path.join(a.out, "daily_writes.json"), "w"), indent=1)
+    # same writes as db_write ops (newer tools): send in calls of at most 50 ops each
+    ops = []
+    for w in writes:
+        op = dict(op="set", path=f"{w['collection']}/{w['doc_id']}", data=w["data"])
+        if w.get("if_version"):
+            op["ifVersion"] = int(w["if_version"])
+        ops.append(op)
+    json.dump(ops, open(os.path.join(a.out, "daily_ops.json"), "w"), indent=1)
 
     # summary
     allrows = {k: v["data"] for k, v in rows.items()}
@@ -303,7 +346,7 @@ def run(a):
     eq = cap + rl + upnl
     asof = (lastbar or (bars["AMEX:SPY"].index[-1] if "AMEX:SPY" in bars else pd.Timestamp.today())).strftime("%a %d %b %Y")
     L = [f"**J Law daily check — US close {asof}**", "",
-         f"Market: **{mkt['label']}**" + (f" (SPY {mkt.get('spyLabel')}, QQQ {mkt.get('qqqLabel')})" if mkt.get("qqqLabel") else "")
+         f"Market: **{mkt['label']}**" + (f" (SPY {mkt.get('spyLabel') or mkt['label']}, QQQ {mkt.get('qqqLabel')})" if mkt.get("qqqLabel") else "")
          + (" — no new entries." if red else ""), ""]
     acts = [e for e in events if e["kind"] in ("fill", "exit", "stop", "skip", "blocked")]
     if acts:

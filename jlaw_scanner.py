@@ -45,7 +45,8 @@ MIN_BARS = 260
 
 # ───────────────────────── Loading connector results ─────────────────────────
 def result_files(kind, since_hours):
-    pats = [os.path.expanduser(f"~/.claude/projects/**/tool-results/mcp-TradingView-mcp-tv-{kind}-*.txt")]
+    pats = [os.path.expanduser(f"~/.claude/projects/**/tool-results/mcp-TradingView-mcp-tv-{kind}-*.txt"),
+            f"/tmp/claude-tool-results/**/mcp-TradingView-mcp-tv-{kind}-*.txt"]   # newer sessions save here
     files = [f for p in pats for f in glob.glob(p, recursive=True)]
     if since_hours:
         cutoff = time.time() - since_hours * 3600
